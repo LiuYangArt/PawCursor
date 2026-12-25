@@ -38,15 +38,21 @@ try {
         Copy-Item "$sdk\LICENSE.txt" "$out\WebView2-LICENSE.txt" -Force
         Copy-Item "$sdk\NOTICE.txt" "$out\WebView2-NOTICE.txt" -Force
         $backend = @('src\original\Renderer.cs', "/reference:$out\Microsoft.Web.WebView2.Core.dll",
+            "/resource:$out\Microsoft.Web.WebView2.Core.dll,Microsoft.Web.WebView2.Core.dll",
+            "/resource:$out\WebView2Loader.dll,WebView2Loader.dll",
             '/resource:src\original\Animation.js,Animation.js', '/resource:src\original\Bridge.js,Bridge.js')
     }
     & $compiler /nologo /codepage:65001 /optimize+ /platform:x64 /target:winexe /win32icon:src\cat.ico "/out:$out\PawCursor.exe" @resources @common @backend
     if ($LASTEXITCODE) { throw 'Build failed. Close any running copy in bin before rebuilding.' }
+    if (!$Independent) {
+        New-Item -ItemType Directory -Path 'dist' -Force | Out-Null
+        Copy-Item -LiteralPath "$out\PawCursor.exe" -Destination 'dist\PawCursor.exe' -Force
+    }
     if ($Test) {
         $check = Start-Process -FilePath "$out\PawCursor.exe" -ArgumentList '--test' -WindowStyle Hidden -PassThru
         if (!$check.WaitForExit(60000)) { $check.Kill(); throw 'Test timed out' }
         if ($check.ExitCode -ne 0) { throw "Animation or audio test failed ($($check.ExitCode))" }
-        Write-Output 'PASS: 656 frames / 6 coats / 16 actions / 3 timed paw hits / 11 cues'
+        Write-Output 'PASS: 704 frames / 8 coats / 16 actions / 3 timed paw hits / 11 cues'
     }
     Get-FileHash "$out\PawCursor.exe"
 } finally {

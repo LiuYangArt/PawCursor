@@ -286,7 +286,10 @@ partial class DesktopCat
             voice = vocal
         };
         if (grab)
+        {
             pose.ball = new PointF(ox + unit * (model.Contact.x - (float)Math.Cos(yaw) * 10), oy + unit * (model.Contact.y + 6));
+            pose.ballBehind = Math.Cos(yaw) < 0.2;
+        }
         return Task.FromResult(pose);
     }
 }

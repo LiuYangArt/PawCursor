@@ -2,7 +2,7 @@
   if (!window.CatController || !window.CatRig || !window.CatClips) return false;
   const image = document.createElement("canvas");
   const ctx = image.getContext("2d", { willReadFrequently: true });
-  const names = ["black", "orange", "snow", "calico", "silver", "mackerel"];
+  const names = ["black", "orange", "snow", "calico", "silver", "mackerel", "tuxedo", "maine"];
   const palette = [
     ["#fffdf8", "#716f78", "#55a5a1", null],
     ["#fff1d8", "#844b32", "#e6ba50", null],
@@ -21,6 +21,16 @@
       mouth: "#aa445a",
     };
   });
+  // 奶牛猫：保留原版黑猫漆黑皮毛与亮琥珀金眼环，叠加 3D JB 脸白面罩、粉鼻与 360° 鲜红项圈
+  CatRig.COATS.tuxedo = {
+    ...CatRig.COATS.black,
+    label: "Tuxedo cat",
+  };
+  // 缅因猫：保留原版橘猫亮橘毛色与虎斑，叠加耳内白毛、两侧尖刺大腮帮炸毛与蓬松大扫帚尾
+  CatRig.COATS.maine = {
+    ...CatRig.COATS.orange,
+    label: "Maine Coon cat",
+  };
   // Project the rig's ellipsoids into a small depth buffer before applying pigment.
   // The part nearest to the camera owns each sample. Depth also determines the
   // material coordinates, so the opposite side of a head cannot show through.
@@ -91,7 +101,65 @@
   const ink = (rgb) => (0xff000000 | ((rgb & 255) << 16) | (rgb & 0xff00) | (rgb >>> 16)) >>> 0;
   const charcoal = ink(0x292530),
     amber = ink(0xeb8935),
-    grey = ink(0x868a94);
+    grey = ink(0x868a94),
+    pureWhite = ink(0xfcfbf8),
+    pinkNose = ink(0xe9838f),
+    redCollar = ink(0xe6241b);
+  // 缅因猫：头骨两侧 3 簇清晰张开的尖刺大腮毛（走原生 Eq.skull 自动包进纯白贴纸轮廓）
+  CatRig.ANIMALS.cat.skull = () => {
+    if (CatRig.coat !== "maine") return [];
+    const tufts = [];
+    for (const s of [-1, 1]) {
+      // 上簇：耳下颊侧向外微挑的利落大毛尖
+      tufts.push([
+        { x: s * 22.0, y: -3.0, z: 2.4, r: [6.5, 3.6, 4.8] },
+        { x: s * 33.8, y: -1.2, z: 0.8, r: [3.8, 2.0, 2.7] },
+        { x: s * 44.5, y: 0.2, z: -0.6, r: [1.35, 0.85, 1.15] },
+      ]);
+      // 中簇：最外张的招牌尖刺大腮毛
+      tufts.push([
+        { x: s * 23.0, y: -9.2, z: 3.0, r: [7.2, 3.8, 5.2] },
+        { x: s * 35.8, y: -10.2, z: 1.0, r: [4.0, 2.1, 2.9] },
+        { x: s * 47.0, y: -11.2, z: -0.6, r: [1.35, 0.85, 1.15] },
+      ]);
+      // 下簇：腮底外展托住下颌的毛尖
+      tufts.push([
+        { x: s * 19.5, y: -14.6, z: 2.8, r: [6.0, 3.2, 4.4] },
+        { x: s * 29.8, y: -16.4, z: 0.8, r: [3.3, 1.8, 2.4] },
+        { x: s * 37.5, y: -17.8, z: -0.6, r: [1.25, 0.8, 1.1] },
+      ]);
+    }
+    return tufts;
+  };
+  // 缅因猫：沿原生尾骨中后段叠加圆润饱满、柔和上翘的大松鼠毛棒尾（无尖角，走原生 Eq.lumps 自动带白描边）
+  CatRig.ANIMALS.cat.lumps = (bones, pose, h) => {
+    if (CatRig.coat !== "maine") return [];
+    const tail = bones.tail;
+    if (!tail || tail.length < 13) return [];
+    const spread = h.len(h.sub(tail[12], tail[0]));
+    const fluff = h.clamp((spread - 18) / 14, 0.25, 1.0);
+    // 坐姿/趴姿尾巴平放时，后半段柔和向上微翘成饱满圆弧
+    const tailDirAll = h.nrm(h.sub(tail[12], tail[0]));
+    const horiz = h.clamp(1 - Math.abs(tailDirAll.y) * 1.15, 0, 1);
+    const up = h.V(0, 1, 0);
+    const plume = [];
+    const lifted = (i) => {
+      const f = h.clamp((i - 3) / 9, 0, 1);
+      const liftY = Math.pow(f, 1.85) * 12.0 * horiz * fluff;
+      return h.add(tail[i], up, liftY);
+    };
+    const radiusAt = (f) => (5.0 + 8.6 * Math.pow(Math.sin(f * Math.PI * 0.62 + 0.16), 0.75)) * fluff;
+    for (let i = 3; i <= 12; i++) {
+      const f = (i - 3) / 9;
+      const p = lifted(i);
+      plume.push({ p, r: radiusAt(f) });
+      if (i < 12) {
+        const mid = h.lerpV(p, lifted(i + 1), 0.5);
+        plume.push({ p: mid, r: radiusAt((i - 2.5) / 9) });
+      }
+    }
+    return [plume];
+  };
   function forehead(x, y, z) {
     // Heart on the forward crown. Its two lobes and point curve with the skull.
     if (z <= 0 || y <= 0) return 0;
@@ -104,6 +172,27 @@
   }
   function face(key, x, y, z, band, cream) {
     if (key === "snow") return forehead(x, y, z);
+    if (key === "tuxedo") {
+      // JB 脸奶牛猫：清秀窄长圆顶白鼻梁 + 圆润白嘴套 + 居中珊瑚粉小倒三角鼻头
+      if (z < 6) return 0;
+      const a = Math.abs(x);
+      // 珊瑚粉倒三角鼻（位于鼻梁底部与白嘴套交界处）
+      if (z > 11 && y >= -5.5 && y <= -1.7) {
+        const t = (y + 5.5) / 3.8;
+        if (a <= 2.75 * Math.pow(t, 0.72) + 0.22) return pinkNose;
+      }
+      // 圆顶窄长白鼻梁（与眼眶上沿平齐，两眼之间留舒适黑边）
+      const inBridge = (y >= -5.6 && y <= 6.2 && a <= 3.7) || (y > 6.2 && x * x + (y - 6.2) * (y - 6.2) <= 3.7 * 3.7);
+      // 圆润白嘴套/下巴
+      const inMuzzle = (x * x) / (11.5 * 11.5) + ((y + 10.0) * (y + 10.0)) / (7.0 * 7.0) <= 1.0;
+      // 柔和过渡肩角
+      const inJoin = y >= -8.0 && y <= -3.5 && a <= 3.7 + ((-3.5 - y) / 4.5) * 4.8;
+      return inBridge || inMuzzle || inJoin ? pureWhite : 0;
+    }
+    if (key === "maine") {
+      // 保持干净纯粹亮橘毛面（由原生 rim 折线表现腮毛层次，避免侧视产生杂乱硬色块）
+      return 0;
+    }
     if (key === "calico") {
       const offset = 3 * Math.sin(0.14 * z) + 0.12 * y;
       if (x < offset - 2 && y > 4.1 + 0.011 * z * z - 0.27 * Math.abs(x)) return charcoal;
@@ -117,17 +206,45 @@
     if (a > 16 && a < 25 && Math.abs(Math.abs(y + 0.18 * (a - 16) + 3) - 2.5) < 1.3) return band;
     return 0;
   }
+  let mainePawsReady = false;
+  let maineOx = -82,
+    maineOy = -150,
+    maineScale = 2;
+  const pawLayer = document.createElement("canvas");
+  const pawSurface = pawLayer.getContext("2d");
+  let pawRgba, pawColors;
+  function preparePaws(width, height) {
+    if (pawLayer.width === width && pawLayer.height === height && pawRgba) return;
+    pawLayer.width = width;
+    pawLayer.height = height;
+    pawRgba = pawSurface.createImageData(width, height);
+    pawColors = new Uint32Array(pawRgba.data.buffer);
+  }
+  // 在原版橘猫虎斑 nV() 之后、立体轮廓线 rim 之前叠画缅因猫纯白手套与白袜，彻底杜绝腿部深橘横纹划花白爪！
+  CatRig.ANIMALS.cat.face = (g) => {
+    if (CatRig.coat !== "maine" || !mainePawsReady) return;
+    g.drawImage(pawLayer, maineOx, maineOy, pawLayer.width / maineScale, pawLayer.height / maineScale);
+  };
   CatRig.ANIMALS.cat.paint = (g, bones, pose, h) => {
     const key = CatRig.coat;
+    mainePawsReady = false;
     if (key === "black" || key === "orange") return;
     const s = h.surfaces,
       scale = Math.max(2, Math.min(3, Math.ceil(g.getTransform().a)));
-    const width = 144 * scale,
-      height = 184 * scale;
-    const ox = -72,
-      oy = -142;
+    const width = 164 * scale,
+      height = 196 * scale;
+    const ox = -82,
+      oy = -150;
     prepare(width, height);
     raster(s, scale, width, height, ox, oy);
+    const maine = key === "maine";
+    if (maine) {
+      preparePaws(width, height);
+      pawColors.fill(0);
+      maineOx = ox;
+      maineOy = oy;
+      maineScale = scale;
+    }
     const head = bones.head,
       axes = bones.headAxes;
     const hx = h.cross(axes.y, axes.z),
@@ -142,20 +259,62 @@
     const lateral = h.nrm(h.cross(up, along)),
       back = h.cross(along, lateral);
     const silver = key === "silver",
-      calico = key === "calico";
+      calico = key === "calico",
+      tuxedo = key === "tuxedo";
     const band = ink(silver ? 0x47505d : 0x503129),
       cream = ink(silver ? 0xebf1ef : 0xf6d6a6);
     const parts = [null, bones.legFL, bones.legFR, bones.legBL, bones.legBR];
     const firstTail = s.part.indexOf(h.TAIL);
     let tailEnd = firstTail;
     while (tailEnd + 1 < s.count && s.part[tailEnd + 1] === h.TAIL) tailEnd++;
+    // 奶牛猫 3D 环绕红项圈参数：绑定真实颈关节 bones.neck（绝不随水平脊柱跑到腰/后背！）
+    const headUp = h.nrm(axes.y);
+    const headFwd = h.nrm(axes.z);
+    // 颈部项圈环心紧贴头骨底缘与脖颈交界处；轴向结合头骨朝上与胸->头颈向，坐/走/趴/伸爪/睡均严格卡在脖子上
+    const neckVec = h.nrm(h.sub(head, bones.neck));
+    const collarAxis = h.nrm(h.add(headUp, neckVec, 0.55));
+    const collarOrigin = h.lerpV(bones.neck, head, 0.12);
+    // 缅因猫左右耳内白色三角耳毛：用投影 2D 耳轴坐标绘制，彻底消除 6 球拼耳缝隙横纹断裂！
+    const headFacingCam = headFwd.y * h.SE + headFwd.z * h.CE;
+    const earFrontVis = headFacingCam > -0.14;
+    const makeEar2D = (ear) => {
+      const b2 = h.project(ear.base);
+      const t2 = h.project(ear.tip);
+      const vx = t2.x - b2.x,
+        vy = t2.y - b2.y;
+      const elen = Math.max(1, Math.hypot(vx, vy));
+      const ux = vx / elen,
+        uy = vy / elen;
+      return { bx: b2.x, by: b2.y, len: elen, ux, uy, sx: -uy, sy: ux };
+    };
+    const earL2 = maine ? makeEar2D(bones.earL) : null;
+    const earR2 = maine ? makeEar2D(bones.earR) : null;
     for (let i = 0; i < owner.length; i++) {
       const j = owner[i];
       if (j === 255) continue;
       const id = s.part[j];
       if (key === "snow" && id !== h.SKULL) continue;
+      if (tuxedo && id !== h.SKULL && id !== h.BODY && !parts[id]) continue;
+      if (maine && id !== h.SKULL && id !== h.BODY && id !== h.EARL && id !== h.EARR && !parts[id]) continue;
       if (id === h.EARL || id === h.EARR) {
-        if (calico) colors[i] = id === h.EARL ? amber : charcoal;
+        if (calico) {
+          colors[i] = id === h.EARL ? amber : charcoal;
+        } else if (maine && earFrontVis) {
+          // 缅因猫耳内实心光滑纯白圆润小三角形耳毛（零横纹断裂，背面自动隐藏）
+          const px = ox + ((i % width) + 0.5) / scale,
+            py = oy + (Math.floor(i / width) + 0.5) / scale;
+          const eb = id === h.EARL ? earL2 : earR2;
+          const rx = px - eb.bx,
+            ry = py - eb.by;
+          const eu = (rx * eb.ux + ry * eb.uy) / eb.len;
+          const ev = Math.abs(rx * eb.sx + ry * eb.sy);
+          // 顶部圆尖、底部宽润的柔和耳内白三角，顺着斜视角自然收缩不溢出耳外沿
+          const faceScale = 0.52 + 0.48 * Math.max(0, headFacingCam);
+          if (eu >= 0.24 && eu <= 0.78) {
+            const halfW = 4.6 * faceScale * Math.pow(1 - (eu - 0.24) / 0.56, 0.78);
+            if (ev <= halfW) colors[i] = pureWhite;
+          }
+        }
         continue;
       }
       if (id === h.TAIL) {
@@ -181,6 +340,49 @@
           cream,
         );
       } else if (id === h.BODY) {
+        if (maine) {
+          // 缅因猫前胸雪白蓬松小围脖（写入 pawColors 于虎斑之后覆盖，不糊橘纹；限定在胸口局部球壳内绝不误染大尾巴）
+          const cx = x - bones.chest.x,
+            cy = y - bones.chest.y,
+            cz = z - bones.chest.z;
+          const chestDist2 = cx * cx + cy * cy + cz * cz;
+          if (chestDist2 < 23 * 23) {
+            const dx = x - base.x,
+              dy = y - base.y,
+              dz = z - base.z;
+            const u = (dx * along.x + dy * along.y + dz * along.z) / len;
+            const b = dx * back.x + dy * back.y + dz * back.z;
+            const w = dx * lateral.x + dy * lateral.y + dz * lateral.z;
+            const sitUp = h.clamp(bones._.up || 0, 0, 1);
+            // 坐姿时前胸偏正下(b < -4)，走路时胸口朝前(u > 0.88 且 b < 2.5)
+            const frontOk = sitUp > 0.45 ? b < -4.5 : b < 2.2 && u > 0.78;
+            if (frontOk) {
+              // 下缘带 3 瓣可爱绒毛小尖，左右优雅收窄呈蓬松围兜形状
+              const uLowBase = 0.56 * sitUp + 0.80 * (1 - sitUp);
+              const tuftWave = 0.085 * Math.cos(w * 0.72) + 0.03 * Math.cos(w * 1.45);
+              const uLow = uLowBase + (w * w) * 0.0024 - tuftWave;
+              const uHigh = 1.54;
+              const halfW = (10.2 - 1.2 * (1 - sitUp)) * (0.72 + 0.28 * Math.min(1, Math.max(0, (u - uLowBase) / 0.55)));
+              if (u >= uLow && u <= uHigh && Math.abs(w) <= halfW) pawColors[i] = pureWhite;
+            }
+          }
+          continue;
+        }
+        if (tuxedo) {
+          // 奶牛猫 360° 干练鲜红项圈：以真实颈关节 collarOrigin 为中心，坐/走/背/伸爪连贯环绕一圈且绝不跑腰！
+          const rx = x - collarOrigin.x,
+            ry = y - collarOrigin.y,
+            rz = z - collarOrigin.z;
+          const dist2 = rx * rx + ry * ry + rz * rz;
+          if (dist2 < 18.2 * 18.2) {
+            const axial = rx * collarAxis.x + ry * collarAxis.y + rz * collarAxis.z;
+            const fwd = rx * headFwd.x + ry * headFwd.y + rz * headFwd.z;
+            // 略微下沉避开头骨遮挡，坐姿与背面皆连贯饱满、前胸自然呈微笑弧线
+            const targetAxial = -2.9 - 0.12 * Math.max(-10, Math.min(14, fwd));
+            if (Math.abs(axial - targetAxial) < 2.15) colors[i] = redCollar;
+          }
+          continue;
+        }
         const dx = x - base.x,
           dy = y - base.y,
           dz = z - base.z;
@@ -199,6 +401,26 @@
           } else if (b > -5 && Math.abs(t - Math.round(t)) < 0.038 + 0.16 * Math.min(1, (b + 5) / 16))
             colors[i] = band;
         }
+      } else if (parts[id] && tuxedo) {
+        // 奶牛猫：前脚干练高筒雪白手套（左右分明不糊成一坨），后脚可爱短白袜
+        const leg = parts[id];
+        const foot = leg.foot || leg.paw;
+        const rf2 = (x - foot.x) ** 2 + (y - foot.y) ** 2 + (z - foot.z) ** 2;
+        if (id < 3) {
+          const kp = h.sub(leg.paw, leg.knee);
+          const kpLen2 = Math.max(1, kp.x * kp.x + kp.y * kp.y + kp.z * kp.z);
+          const t = ((x - leg.knee.x) * kp.x + (y - leg.knee.y) * kp.y + (z - leg.knee.z) * kp.z) / kpLen2;
+          if (rf2 < 10.0 * 10.0 || t > 0.56) colors[i] = pureWhite;
+        } else {
+          if (rf2 < 8.4 * 8.4) colors[i] = pureWhite;
+        }
+      } else if (parts[id] && maine) {
+        // 缅因猫：四只圆滚滚雪白小手套与后脚小白袜写入独立 pawColors，于 nV() 虎斑之后覆盖，纯白无橘纹！
+        const leg = parts[id];
+        const foot = leg.foot || leg.paw;
+        const rf2 = (x - foot.x) ** 2 + (y - foot.y) ** 2 + (z - foot.z) ** 2;
+        const rLim = id < 3 ? 8.2 : 7.8;
+        if (rf2 < rLim * rLim) pawColors[i] = pureWhite;
       } else if (parts[id] && calico) {
         const leg = parts[id];
         const dist = Math.hypot(x - leg.hip.x, y - leg.hip.y, z - leg.hip.z);
@@ -214,6 +436,10 @@
     }
     surface.putImageData(rgba, 0, 0);
     g.drawImage(layer, ox, oy, width / scale, height / scale);
+    if (maine) {
+      pawSurface.putImageData(pawRgba, 0, 0);
+      mainePawsReady = true;
+    }
   };
   let cat,
     prevX,
@@ -297,6 +523,7 @@
     });
     ctx.restore();
     const grip = frame.grip;
+    const ballBehind = grip && grip.y <= frame.y + 6 ? 1 : 0;
     return [
       ox,
       oy,
@@ -305,6 +532,7 @@
       voice,
       grip ? Math.round(grip.x * dpi - ox) : "",
       grip ? Math.round(grip.y * dpi - oy) : "",
+      ballBehind,
       image.toDataURL().split(",")[1],
     ].join("|");
   };

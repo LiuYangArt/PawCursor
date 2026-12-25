@@ -90,18 +90,19 @@ partial class DesktopCat
         if (networkRequests != 0)
             throw new Exception("意外的渲染器请求");
         string[] parts = result.Trim('"').Split('|');
-        if (parts.Length != 8)
+        if (parts.Length != 9)
             throw new Exception("无法读取动画帧 " + i.demo + " " + count);
         var pose = new Pose
         {
             origin = new Point(area.X + Number(parts[0]), area.Y + Number(parts[1])),
             state = parts[2],
             hit = Number(parts[3]),
-            voice = parts[4] == "1"
+            voice = parts[4] == "1",
+            ballBehind = parts[7] == "1"
         };
         if (parts[5] != "")
             pose.ball = new PointF(Number(parts[5]), Number(parts[6]));
-        using (var stream = new MemoryStream(Convert.FromBase64String(parts[7])))
+        using (var stream = new MemoryStream(Convert.FromBase64String(parts[8])))
         using (var frame = new Bitmap(stream))
         using (var g = Graphics.FromImage(bitmap))
         {

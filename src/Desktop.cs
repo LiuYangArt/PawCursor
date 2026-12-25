@@ -10,6 +10,82 @@ using System.IO;
 using System.Threading.Tasks;
 using System.Drawing.Drawing2D;
 using System.Collections.Generic;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+
+static class EmbeddedRuntime
+{
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr LoadLibraryW(string path);
+
+    static bool initialized;
+
+    public static void EnsureLoaded()
+    {
+        if (initialized)
+            return;
+        initialized = true;
+
+        var asm = Assembly.GetExecutingAssembly();
+        using (var native = asm.GetManifestResourceStream("WebView2Loader.dll"))
+        {
+            if (native != null)
+            {
+                string dir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "PawCursor",
+                    "native",
+                    "1.0.4402.50"
+                );
+                string dst = Path.Combine(dir, "WebView2Loader.dll");
+                try
+                {
+                    Directory.CreateDirectory(dir);
+                    if (!File.Exists(dst) || new FileInfo(dst).Length != native.Length)
+                    {
+                        string tmp = dst + "." + Process.GetCurrentProcess().Id + ".tmp";
+                        using (var fs = File.Create(tmp))
+                            native.CopyTo(fs);
+                        try
+                        {
+                            if (File.Exists(dst))
+                                File.Delete(dst);
+                            File.Move(tmp, dst);
+                        }
+                        catch (IOException)
+                        {
+                            try { File.Delete(tmp); } catch { }
+                        }
+                    }
+                    if (File.Exists(dst))
+                        LoadLibraryW(dst);
+                }
+                catch { }
+            }
+        }
+
+        AppDomain.CurrentDomain.AssemblyResolve += (sender, args) =>
+        {
+            string shortName = new AssemblyName(args.Name).Name;
+            if (!String.Equals(shortName, "Microsoft.Web.WebView2.Core", StringComparison.OrdinalIgnoreCase))
+                return null;
+            using (var stream = asm.GetManifestResourceStream("Microsoft.Web.WebView2.Core.dll"))
+            {
+                if (stream == null)
+                    return null;
+                byte[] bytes = new byte[stream.Length];
+                int read = 0;
+                while (read < bytes.Length)
+                {
+                    int n = stream.Read(bytes, read, bytes.Length - read);
+                    if (n <= 0) break;
+                    read += n;
+                }
+                return Assembly.Load(bytes);
+            }
+        };
+    }
+}
 
 partial class DesktopCat : Form
 {
@@ -101,7 +177,7 @@ partial class DesktopCat : Form
             wheel -= BitConverter.ToInt16(bytes, pos + 2);
     }
 
-    static readonly string[] coats = { "黑猫", "橘猫", "白猫 · 灰色爱心", "三花", "美短 · 银虎斑", "狸花" };
+    static readonly string[] coats = { "黑猫", "橘猫", "白猫 · 灰色爱心", "三花", "美短 · 银虎斑", "狸花", "奶牛猫", "缅因猫" };
     static readonly string[] actions = { "idle", "walk", "run", "pawLeft", "pawRight", "pawBoth", "stretch", "loading", "roll", "meow", "purr360", "spinFall", "sit", "lieDown", "sleep", "wake" };
     static readonly string[] labels = { "待机", "散步", "奔跑", "左爪拍击", "右爪拍击", "双爪拍击", "抓毛线球", "加载中", "翻滚", "喵一声", "开心转圈", "转晕跌倒", "坐下", "趴下", "睡觉", "醒来" };
     static readonly int[] levels = { 0, 15, 35, 65, 100 };
@@ -132,6 +208,7 @@ partial class DesktopCat : Form
         public int hit;
         public bool voice;
         public PointF? ball;
+        public bool ballBehind;
     }
     static void Check(ToolStripMenuItem parent, int id)
     {
@@ -167,7 +244,8 @@ partial class DesktopCat : Form
     }
     void LoadOptions()
     {
-        int volume = 35;
+        coat = test ? 0 : 6;
+        int volume = test ? 35 : 0;
         if (!test && File.Exists(config))
         {
             try
@@ -356,18 +434,26 @@ partial class DesktopCat : Form
                 input.pointer.X = 570 + (int)Math.Round(70 * Math.Sin((count - 262) * 1.05));
             input.press = count == 65 ? 1 : count == 84 ? 2 : count == 105 ? 3 : 0;
             input.scroll = count == 126 ? 120 : 0;
-            if (count == 157)
+            if (count == 0)
+            {
+                int forced;
+                if (int.TryParse(Environment.GetEnvironmentVariable("PAWCURSOR_TEST_COAT"), out forced) && forced >= 0 && forced < coats.Length)
+                    coat = forced;
+            }
+            if (count == 157 && String.IsNullOrEmpty(Environment.GetEnvironmentVariable("PAWCURSOR_TEST_COAT")))
                 coat = 1;
             if (count == 330)
                 input.demo = "spinFall";
             if (count == 37 || count == 345 || count == 467)
                 input.volume = 1;
+            if (count >= 448 && count < 463)
+                input.pointer.Y = 410 - (count - 447) * 9;
             input.grab = count >= 437 && count < 463;
             input.busy = count >= 482 && count < 502;
             if (count >= 512)
             {
                 int index = count - 512;
-                coat = (index / 24) % 6;
+                coat = (index / 24) % coats.Length;
                 input.reset = index % 24 == 0;
                 if (index % 24 == 2)
                     input.demo = "sit";
@@ -386,7 +472,7 @@ partial class DesktopCat : Form
         if (!menu.Visible)
         {
             input.press = edge >= 3 ? 3 : edge;
-            input.grab = dragging && yarn;
+            input.grab = dragging;
             input.scroll = wheel;
         }
         wheel = 0;
@@ -412,25 +498,46 @@ partial class DesktopCat : Form
         }
         return input;
     }
-    void DrawYarn(PointF at, double now)
+    void DrawYarnInto(Graphics g, PointF at, double now)
     {
-        using (var g = Graphics.FromImage(bitmap))
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        float unit = scale * dpi;
+        float bound = 13 * unit;
+        g.TranslateTransform(Math.Max(bound, Math.Min(side - bound, at.X)), Math.Max(bound, Math.Min(side - bound, at.Y)));
+        g.ScaleTransform(unit, unit);
+        using (var thread = new Pen(Color.FromArgb(190, 45, 89), 1.7f))
         {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            float unit = scale * dpi;
-            float bound = 13 * unit;
-            g.TranslateTransform(Math.Max(bound, Math.Min(side - bound, at.X)), Math.Max(bound, Math.Min(side - bound, at.Y)));
-            g.ScaleTransform(unit, unit);
-            using (var thread = new Pen(Color.FromArgb(190, 45, 89), 1.7f))
+            g.DrawBezier(thread, 0, 7, 10, 16, 13, -1, 23, 10);
+            g.RotateTransform((float)now * 136);
+            g.FillEllipse(Brushes.White, -12, -12, 24, 24);
+            g.FillEllipse(Brushes.HotPink, -10, -10, 20, 20);
+            g.DrawEllipse(thread, -10, -10, 20, 20);
+            for (int j = -1; j <= 1; j++)
+                g.DrawBezier(thread, -8, j * 4 - 3, -4, j * 4 + 3, 3, j * 4 + 5, 8, j * 4 + 1);
+            g.DrawArc(Pens.MistyRose, -7, -8, 10, 15, 100, 150);
+        }
+    }
+    void DrawYarn(PointF at, double now, bool behind)
+    {
+        if (!behind)
+        {
+            using (var g = Graphics.FromImage(bitmap))
+                DrawYarnInto(g, at, now);
+            return;
+        }
+        using (var layer = new Bitmap(side, side, PixelFormat.Format32bppPArgb))
+        {
+            using (var lg = Graphics.FromImage(layer))
             {
-                g.DrawBezier(thread, 0, 7, 10, 16, 13, -1, 23, 10);
-                g.RotateTransform((float)now * 136);
-                g.FillEllipse(Brushes.White, -12, -12, 24, 24);
-                g.FillEllipse(Brushes.HotPink, -10, -10, 20, 20);
-                g.DrawEllipse(thread, -10, -10, 20, 20);
-                for (int j = -1; j <= 1; j++)
-                    g.DrawBezier(thread, -8, j * 4 - 3, -4, j * 4 + 3, 3, j * 4 + 5, 8, j * 4 + 1);
-                g.DrawArc(Pens.MistyRose, -7, -8, 10, 15, 100, 150);
+                DrawYarnInto(lg, at, now);
+                lg.ResetTransform();
+                lg.CompositingMode = CompositingMode.SourceOver;
+                lg.DrawImageUnscaled(bitmap, 0, 0);
+            }
+            using (var g = Graphics.FromImage(bitmap))
+            {
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.DrawImageUnscaled(layer, 0, 0);
             }
         }
     }
@@ -478,9 +585,9 @@ partial class DesktopCat : Form
             Pose pose = await Render(input);
             if (IsDisposed || paused || !ready)
                 return;
-            if (pose.ball.HasValue)
-                DrawYarn(pose.ball.Value, input.time);
-            effects.Step(pose.state, input.time, coat == 1, pose.hit, pose.voice);
+            if (pose.ball.HasValue && (test || yarn))
+                DrawYarn(pose.ball.Value, input.time, pose.ballBehind);
+            effects.Step(pose.state, input.time, coat == 1 || coat == 7, pose.hit, pose.voice);
             timer.Interval = test ? 1 : pose.state == "sleep" ? 36 : 15;
             if (!test && input.time > raise && !menu.Visible)
             {
@@ -496,7 +603,7 @@ partial class DesktopCat : Form
                 Show();
             if (test)
                 VerifyFrame(pose);
-            if (++count == 656 && test)
+            if (++count == 512 + coats.Length * 24 && test)
             {
                 foreach (string key in actions)
                 if (!seen.Contains(key))
@@ -505,9 +612,12 @@ partial class DesktopCat : Form
                     throw new InvalidDataException("No yarn");
                 if (!seen.Contains("queued"))
                     throw new InvalidDataException("Lost a volume event during a fall");
-                foreach (string name in Effects.Names)
-                if (!effects.Tested.Contains(name))
-                    throw new InvalidDataException("Missing cue " + name);
+                if (String.IsNullOrEmpty(Environment.GetEnvironmentVariable("PAWCURSOR_TEST_COAT")))
+                {
+                    foreach (string name in Effects.Names)
+                    if (!effects.Tested.Contains(name))
+                        throw new InvalidDataException("Missing cue " + name);
+                }
                 foreach (int level in levels)
                     effects.SetVolume(level);
                 Close();
@@ -546,6 +656,13 @@ partial class DesktopCat : Form
     [STAThread]
     static int Main(string[] args)
     {
+        EmbeddedRuntime.EnsureLoaded();
+        return RunApp(args);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int RunApp(string[] args)
+    {
         bool test = args.Length == 1 && args[0] == "--test";
         try
         {
@@ -567,7 +684,7 @@ partial class DesktopCat : Form
                 using (var app = new DesktopCat(quit, test))
                 {
                     Application.Run(app);
-                    if (test && app.count != 656)
+                    if (test && app.count != 512 + coats.Length * 24)
                         return 2;
                 }
             }
