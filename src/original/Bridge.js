@@ -37,6 +37,15 @@
   const layer = document.createElement("canvas");
   const surface = layer.getContext("2d");
   let depth, owner, rgba, colors, gap;
+  let rMinX = 0,
+    rMaxX = -1,
+    rMinY = 0,
+    rMaxY = -1;
+  let pMinX = 0,
+    pMaxX = -1,
+    pMinY = 0,
+    pMaxY = -1;
+  let rasterDirtyInit = true;
   function prepare(width, height) {
     if (layer.width === width && layer.height === height && rgba) return;
     layer.width = width;
@@ -46,20 +55,56 @@
     owner = new Uint8Array(width * height);
     rgba = surface.createImageData(width, height);
     colors = new Uint32Array(rgba.data.buffer);
-  }
-  function raster(s, scale, width, height, ox, oy) {
     gap.fill(4);
     depth.fill(-Infinity);
     owner.fill(255);
     colors.fill(0);
+    pMinX = 0;
+    pMaxX = -1;
+    pMinY = 0;
+    pMaxY = -1;
+    rasterDirtyInit = false;
+  }
+  function clearRectArrays(width, x0, y0, x1, y1, clearPaws) {
+    if (x1 < x0 || y1 < y0) return;
+    for (let y = y0; y <= y1; y++) {
+      const start = y * width + x0;
+      const end = y * width + x1 + 1;
+      gap.fill(4, start, end);
+      depth.fill(-Infinity, start, end);
+      owner.fill(255, start, end);
+      colors.fill(0, start, end);
+      if (clearPaws && pawColors) pawColors.fill(0, start, end);
+    }
+  }
+  function raster(s, scale, width, height, ox, oy, clearPaws) {
+    if (rasterDirtyInit) {
+      gap.fill(4);
+      depth.fill(-Infinity);
+      owner.fill(255);
+      colors.fill(0);
+      if (clearPaws && pawColors) pawColors.fill(0);
+      rasterDirtyInit = false;
+    } else if (pMaxX >= pMinX && pMaxY >= pMinY) {
+      clearRectArrays(width, pMinX, pMinY, pMaxX, pMaxY, clearPaws);
+    }
+    let minX = width,
+      maxX = -1,
+      minY = height,
+      maxY = -1;
     for (let i = 0; i < s.count; i++) {
       const cx = (s.x[i] - ox) * scale - 0.5,
         cy = (s.y[i] - oy) * scale - 0.5;
-      const radius = Math.sqrt(s.radius2[i]) * scale + 4 * scale;
+      const radius = Math.sqrt(s.radius2[i]) * scale + 2 * scale;
       const y0 = Math.max(0, Math.ceil(cy - radius)),
         y1 = Math.min(height - 1, Math.floor(cy + radius));
       const x0 = Math.max(0, Math.ceil(cx - radius)),
         x1 = Math.min(width - 1, Math.floor(cx + radius));
+      if (x0 > x1 || y0 > y1) continue;
+      if (x0 < minX) minX = x0;
+      if (x1 > maxX) maxX = x1;
+      if (y0 < minY) minY = y0;
+      if (y1 > maxY) maxY = y1;
       const xx = s.xx[i] / (scale * scale),
         xy = (2 * s.xy[i]) / (scale * scale),
         yy = s.yy[i] / (scale * scale);
@@ -83,9 +128,7 @@
               depth[index] = front;
               owner[index] = i;
             }
-          } else if (gap[index] > 0) {
-            // The outline joins adjacent ellipsoids, most noticeably at ear tips.
-            // Only fill unowned gaps. Never overwrite a real surface sample.
+          } else if (q > -0.65 && gap[index] > 0) {
             const r = Math.sqrt(1 - q),
               distance = ((r - 1) * Math.sqrt(dx * dx + dy * dy)) / (r * scale);
             if (distance < gap[index]) {
@@ -97,6 +140,14 @@
         }
       }
     }
+    rMinX = minX;
+    rMaxX = maxX;
+    rMinY = minY;
+    rMaxY = maxY;
+    pMinX = minX;
+    pMaxX = maxX;
+    pMinY = minY;
+    pMaxY = maxY;
   }
   const ink = (rgb) => (0xff000000 | ((rgb & 255) << 16) | (rgb & 0xff00) | (rgb >>> 16)) >>> 0;
   const charcoal = ink(0x292530),
@@ -210,6 +261,14 @@
   let maineOx = -82,
     maineOy = -150,
     maineScale = 2;
+  let maineX0 = 0,
+    maineY0 = 0,
+    maineW = 0,
+    maineH = 0;
+  let pawPrevX0 = 0,
+    pawPrevY0 = 0,
+    pawPrevX1 = -1,
+    pawPrevY1 = -1;
   const pawLayer = document.createElement("canvas");
   const pawSurface = pawLayer.getContext("2d");
   let pawRgba, pawColors;
@@ -219,32 +278,52 @@
     pawLayer.height = height;
     pawRgba = pawSurface.createImageData(width, height);
     pawColors = new Uint32Array(pawRgba.data.buffer);
+    pawColors.fill(0);
+    pawPrevX0 = 0;
+    pawPrevY0 = 0;
+    pawPrevX1 = -1;
+    pawPrevY1 = -1;
   }
-  // 在原版橘猫虎斑 nV() 之后、立体轮廓线 rim 之前叠画缅因猫纯白手套与白袜，彻底杜绝腿部深橘横纹划花白爪！
+  // 在原版橘猫虎斑 nV() 之后、立体轮廓线 rim 之前叠画缅因猫纯白手套与白胸毛，仅绘制紧包围盒！
   CatRig.ANIMALS.cat.face = (g) => {
-    if (CatRig.coat !== "maine" || !mainePawsReady) return;
-    g.drawImage(pawLayer, maineOx, maineOy, pawLayer.width / maineScale, pawLayer.height / maineScale);
+    if (CatRig.coat !== "maine" || !mainePawsReady || maineW <= 0 || maineH <= 0) return;
+    g.drawImage(
+      pawLayer,
+      maineX0,
+      maineY0,
+      maineW,
+      maineH,
+      maineOx + maineX0 / maineScale,
+      maineOy + maineY0 / maineScale,
+      maineW / maineScale,
+      maineH / maineScale,
+    );
   };
   CatRig.ANIMALS.cat.paint = (g, bones, pose, h) => {
     const key = CatRig.coat;
     mainePawsReady = false;
     if (key === "black" || key === "orange") return;
     const s = h.surfaces,
-      scale = Math.max(2, Math.min(3, Math.ceil(g.getTransform().a)));
-    const width = 164 * scale,
-      height = 196 * scale;
+      scale = g.getTransform().a <= 1.25 ? 1.5 : 2;
+    const width = Math.round(164 * scale),
+      height = Math.round(196 * scale);
     const ox = -82,
       oy = -150;
     prepare(width, height);
-    raster(s, scale, width, height, ox, oy);
     const maine = key === "maine";
     if (maine) {
       preparePaws(width, height);
-      pawColors.fill(0);
+      if (pawPrevX1 >= pawPrevX0 && pawPrevY1 >= pawPrevY0) {
+        for (let py = pawPrevY0; py <= pawPrevY1; py++) {
+          pawColors.fill(0, py * width + pawPrevX0, py * width + pawPrevX1 + 1);
+        }
+      }
       maineOx = ox;
       maineOy = oy;
       maineScale = scale;
     }
+    raster(s, scale, width, height, ox, oy, false);
+    if (rMaxX < rMinX || rMaxY < rMinY) return;
     const head = bones.head,
       axes = bones.headAxes;
     const hx = h.cross(axes.y, axes.z),
@@ -289,155 +368,159 @@
     };
     const earL2 = maine ? makeEar2D(bones.earL) : null;
     const earR2 = maine ? makeEar2D(bones.earR) : null;
-    for (let i = 0; i < owner.length; i++) {
-      const j = owner[i];
-      if (j === 255) continue;
-      const id = s.part[j];
-      if (key === "snow" && id !== h.SKULL) continue;
-      if (tuxedo && id !== h.SKULL && id !== h.BODY && !parts[id]) continue;
-      if (maine && id !== h.SKULL && id !== h.BODY && id !== h.EARL && id !== h.EARR && !parts[id]) continue;
-      if (id === h.EARL || id === h.EARR) {
-        if (calico) {
-          colors[i] = id === h.EARL ? amber : charcoal;
-        } else if (maine && earFrontVis) {
-          // 缅因猫耳内实心光滑纯白圆润小三角形耳毛（零横纹断裂，背面自动隐藏）
-          const px = ox + ((i % width) + 0.5) / scale,
-            py = oy + (Math.floor(i / width) + 0.5) / scale;
-          const eb = id === h.EARL ? earL2 : earR2;
-          const rx = px - eb.bx,
-            ry = py - eb.by;
-          const eu = (rx * eb.ux + ry * eb.uy) / eb.len;
-          const ev = Math.abs(rx * eb.sx + ry * eb.sy);
-          // 顶部圆尖、底部宽润的柔和耳内白三角，顺着斜视角自然收缩不溢出耳外沿
-          const faceScale = 0.52 + 0.48 * Math.max(0, headFacingCam);
-          if (eu >= 0.24 && eu <= 0.78) {
-            const halfW = 4.6 * faceScale * Math.pow(1 - (eu - 0.24) / 0.56, 0.78);
-            if (ev <= halfW) colors[i] = pureWhite;
-          }
-        }
-        continue;
-      }
-      if (id === h.TAIL) {
-        const f = (j - firstTail) / (tailEnd - firstTail);
-        if (calico) colors[i] = f > 0.69 ? charcoal : f > 0.32 ? amber : 0;
-        else if (f > 0.89 || (f * 5.5) % 1 < 0.37) colors[i] = band;
-        continue;
-      }
-      const x = ox + ((i % width) + 0.5) / scale,
-        v = oy + (Math.floor(i / width) + 0.5) / scale;
-      const y = depth[i] * h.SE - v * h.CE,
-        z = depth[i] * h.CE + v * h.SE;
-      if (id === h.SKULL) {
-        const dx = x - head.x,
-          dy = y - head.y,
-          dz = z - head.z;
-        colors[i] = face(
-          key,
-          (dx * hx.x + dy * hx.y + dz * hx.z) * inv,
-          (dx * hy.x + dy * hy.y + dz * hy.z) * inv,
-          (dx * hz.x + dy * hz.y + dz * hz.z) * inv,
-          band,
-          cream,
-        );
-      } else if (id === h.BODY) {
-        if (maine) {
-          // 缅因猫前胸雪白蓬松小围脖（写入 pawColors 于虎斑之后覆盖，不糊橘纹；限定在胸口局部球壳内绝不误染大尾巴）
-          const cx = x - bones.chest.x,
-            cy = y - bones.chest.y,
-            cz = z - bones.chest.z;
-          const chestDist2 = cx * cx + cy * cy + cz * cz;
-          if (chestDist2 < 23 * 23) {
-            const dx = x - base.x,
-              dy = y - base.y,
-              dz = z - base.z;
-            const u = (dx * along.x + dy * along.y + dz * along.z) / len;
-            const b = dx * back.x + dy * back.y + dz * back.z;
-            const w = dx * lateral.x + dy * lateral.y + dz * lateral.z;
-            const sitUp = h.clamp(bones._.up || 0, 0, 1);
-            // 坐姿时前胸偏正下(b < -4)，走路时胸口朝前(u > 0.88 且 b < 2.5)
-            const frontOk = sitUp > 0.45 ? b < -4.5 : b < 2.2 && u > 0.78;
-            if (frontOk) {
-              // 下缘带 3 瓣可爱绒毛小尖，左右优雅收窄呈蓬松围兜形状
-              const uLowBase = 0.56 * sitUp + 0.80 * (1 - sitUp);
-              const tuftWave = 0.085 * Math.cos(w * 0.72) + 0.03 * Math.cos(w * 1.45);
-              const uLow = uLowBase + (w * w) * 0.0024 - tuftWave;
-              const uHigh = 1.54;
-              const halfW = (10.2 - 1.2 * (1 - sitUp)) * (0.72 + 0.28 * Math.min(1, Math.max(0, (u - uLowBase) / 0.55)));
-              if (u >= uLow && u <= uHigh && Math.abs(w) <= halfW) pawColors[i] = pureWhite;
+    for (let row = rMinY; row <= rMaxY; row++) {
+      const v = oy + (row + 0.5) / scale;
+      let i = row * width + rMinX;
+      for (let col = rMinX; col <= rMaxX; col++, i++) {
+        const j = owner[i];
+        if (j === 255) continue;
+        const id = s.part[j];
+        if (key === "snow" && id !== h.SKULL) continue;
+        if (tuxedo && id !== h.SKULL && id !== h.BODY && !parts[id]) continue;
+        if (maine && id !== h.SKULL && id !== h.BODY && id !== h.EARL && id !== h.EARR && !parts[id]) continue;
+        if (id === h.EARL || id === h.EARR) {
+          if (calico) {
+            colors[i] = id === h.EARL ? amber : charcoal;
+          } else if (maine && earFrontVis) {
+            const px = ox + (col + 0.5) / scale,
+              py = v;
+            const eb = id === h.EARL ? earL2 : earR2;
+            const rx = px - eb.bx,
+              ry = py - eb.by;
+            const eu = (rx * eb.ux + ry * eb.uy) / eb.len;
+            const ev = Math.abs(rx * eb.sx + ry * eb.sy);
+            const faceScale = 0.52 + 0.48 * Math.max(0, headFacingCam);
+            if (eu >= 0.24 && eu <= 0.78) {
+              const halfW = 4.6 * faceScale * Math.pow(1 - (eu - 0.24) / 0.56, 0.78);
+              if (ev <= halfW) colors[i] = pureWhite;
             }
           }
           continue;
         }
-        if (tuxedo) {
-          // 奶牛猫 360° 干练鲜红项圈：以真实颈关节 collarOrigin 为中心，坐/走/背/伸爪连贯环绕一圈且绝不跑腰！
-          const rx = x - collarOrigin.x,
-            ry = y - collarOrigin.y,
-            rz = z - collarOrigin.z;
-          const dist2 = rx * rx + ry * ry + rz * rz;
-          if (dist2 < 18.2 * 18.2) {
-            const axial = rx * collarAxis.x + ry * collarAxis.y + rz * collarAxis.z;
-            const fwd = rx * headFwd.x + ry * headFwd.y + rz * headFwd.z;
-            // 略微下沉避开头骨遮挡，坐姿与背面皆连贯饱满、前胸自然呈微笑弧线
-            const targetAxial = -2.9 - 0.12 * Math.max(-10, Math.min(14, fwd));
-            if (Math.abs(axial - targetAxial) < 2.15) colors[i] = redCollar;
-          }
+        if (id === h.TAIL) {
+          const f = (j - firstTail) / (tailEnd - firstTail);
+          if (calico) colors[i] = f > 0.69 ? charcoal : f > 0.32 ? amber : 0;
+          else if (f > 0.89 || (f * 5.5) % 1 < 0.37) colors[i] = band;
           continue;
         }
-        const dx = x - base.x,
-          dy = y - base.y,
-          dz = z - base.z;
-        const u = (dx * along.x + dy * along.y + dz * along.z) / len;
-        const b = dx * back.x + dy * back.y + dz * back.z;
-        const w = dx * lateral.x + dy * lateral.y + dz * lateral.z;
-        if (calico) {
-          if (u < 0.31 + 0.12 * Math.sin(w * 0.25) && b > -0.33 * w - 3) colors[i] = charcoal;
-          else if (u > 0.42 - 0.14 * Math.cos(b * 0.4) && u < 1.24 && b > 0.33 * w - 2.2) colors[i] = amber;
-          else if ((u - 0.19) ** 2 * 800 + (b + 6) ** 2 < 32 && w > 0) colors[i] = amber;
-        } else if (u < 1.08) {
-          const spiral = ((u - 0.03) * len) ** 2 + (b - 1) ** 2;
-          const t = u * (silver ? 3 : 4) + 0.09 * Math.sin(b * 0.25);
-          if (silver && u < 0.47 && Math.abs(w) > 8 && spiral < 143) {
-            if (spiral < 19 || (spiral > 58 && spiral < 126)) colors[i] = band;
-          } else if (b > -5 && Math.abs(t - Math.round(t)) < 0.038 + 0.16 * Math.min(1, (b + 5) / 16))
-            colors[i] = band;
+        const x = ox + (col + 0.5) / scale;
+        const y = depth[i] * h.SE - v * h.CE,
+          z = depth[i] * h.CE + v * h.SE;
+        if (id === h.SKULL) {
+          const dx = x - head.x,
+            dy = y - head.y,
+            dz = z - head.z;
+          colors[i] = face(
+            key,
+            (dx * hx.x + dy * hx.y + dz * hx.z) * inv,
+            (dx * hy.x + dy * hy.y + dz * hy.z) * inv,
+            (dx * hz.x + dy * hz.y + dz * hz.z) * inv,
+            band,
+            cream,
+          );
+        } else if (id === h.BODY) {
+          if (maine) {
+            const cx = x - bones.chest.x,
+              cy = y - bones.chest.y,
+              cz = z - bones.chest.z;
+            const chestDist2 = cx * cx + cy * cy + cz * cz;
+            if (chestDist2 < 23 * 23) {
+              const dx = x - base.x,
+                dy = y - base.y,
+                dz = z - base.z;
+              const u = (dx * along.x + dy * along.y + dz * along.z) / len;
+              const b = dx * back.x + dy * back.y + dz * back.z;
+              const w = dx * lateral.x + dy * lateral.y + dz * lateral.z;
+              const sitUp = h.clamp(bones._.up || 0, 0, 1);
+              const frontOk = sitUp > 0.45 ? b < -4.5 : b < 2.2 && u > 0.78;
+              if (frontOk) {
+                const uLowBase = 0.56 * sitUp + 0.80 * (1 - sitUp);
+                const tuftWave = 0.085 * Math.cos(w * 0.72) + 0.03 * Math.cos(w * 1.45);
+                const uLow = uLowBase + w * w * 0.0024 - tuftWave;
+                const uHigh = 1.54;
+                const halfW = (10.2 - 1.2 * (1 - sitUp)) * (0.72 + 0.28 * Math.min(1, Math.max(0, (u - uLowBase) / 0.55)));
+                if (u >= uLow && u <= uHigh && Math.abs(w) <= halfW) pawColors[i] = pureWhite;
+              }
+            }
+            continue;
+          }
+          if (tuxedo) {
+            const rx = x - collarOrigin.x,
+              ry = y - collarOrigin.y,
+              rz = z - collarOrigin.z;
+            const dist2 = rx * rx + ry * ry + rz * rz;
+            if (dist2 < 18.2 * 18.2) {
+              const axial = rx * collarAxis.x + ry * collarAxis.y + rz * collarAxis.z;
+              const fwd = rx * headFwd.x + ry * headFwd.y + rz * headFwd.z;
+              const targetAxial = -2.9 - 0.12 * Math.max(-10, Math.min(14, fwd));
+              if (Math.abs(axial - targetAxial) < 2.15) colors[i] = redCollar;
+            }
+            continue;
+          }
+          const dx = x - base.x,
+            dy = y - base.y,
+            dz = z - base.z;
+          const u = (dx * along.x + dy * along.y + dz * along.z) / len;
+          const b = dx * back.x + dy * back.y + dz * back.z;
+          const w = dx * lateral.x + dy * lateral.y + dz * lateral.z;
+          if (calico) {
+            if (u < 0.31 + 0.12 * Math.sin(w * 0.25) && b > -0.33 * w - 3) colors[i] = charcoal;
+            else if (u > 0.42 - 0.14 * Math.cos(b * 0.4) && u < 1.24 && b > 0.33 * w - 2.2) colors[i] = amber;
+            else if ((u - 0.19) ** 2 * 800 + (b + 6) ** 2 < 32 && w > 0) colors[i] = amber;
+          } else if (u < 1.08) {
+            const spiral = ((u - 0.03) * len) ** 2 + (b - 1) ** 2;
+            const t = u * (silver ? 3 : 4) + 0.09 * Math.sin(b * 0.25);
+            if (silver && u < 0.47 && Math.abs(w) > 8 && spiral < 143) {
+              if (spiral < 19 || (spiral > 58 && spiral < 126)) colors[i] = band;
+            } else if (b > -5 && Math.abs(t - Math.round(t)) < 0.038 + 0.16 * Math.min(1, (b + 5) / 16))
+              colors[i] = band;
+          }
+        } else if (parts[id] && tuxedo) {
+          const leg = parts[id];
+          const foot = leg.foot || leg.paw;
+          const rf2 = (x - foot.x) ** 2 + (y - foot.y) ** 2 + (z - foot.z) ** 2;
+          if (id < 3) {
+            const kp = h.sub(leg.paw, leg.knee);
+            const kpLen2 = Math.max(1, kp.x * kp.x + kp.y * kp.y + kp.z * kp.z);
+            const t = ((x - leg.knee.x) * kp.x + (y - leg.knee.y) * kp.y + (z - leg.knee.z) * kp.z) / kpLen2;
+            if (rf2 < 10.0 * 10.0 || t > 0.56) colors[i] = pureWhite;
+          } else {
+            if (rf2 < 8.4 * 8.4) colors[i] = pureWhite;
+          }
+        } else if (parts[id] && maine) {
+          const leg = parts[id];
+          const foot = leg.foot || leg.paw;
+          const rf2 = (x - foot.x) ** 2 + (y - foot.y) ** 2 + (z - foot.z) ** 2;
+          const rLim = id < 3 ? 8.2 : 7.8;
+          if (rf2 < rLim * rLim) pawColors[i] = pureWhite;
+        } else if (parts[id] && calico) {
+          const leg = parts[id];
+          const dist = Math.hypot(x - leg.hip.x, y - leg.hip.y, z - leg.hip.z);
+          if (id === 4 && dist < 12) colors[i] = amber;
+          if (id === 3 && dist < 10) colors[i] = charcoal;
+          if (id === 2 && dist < 9) colors[i] = amber;
+        } else if (parts[id] && !calico) {
+          const foot = parts[id].paw;
+          const r = (x - foot.x) ** 2 + (y - foot.y) ** 2 + (z - foot.z) ** 2;
+          if (r < 105 && id < 3) colors[i] = cream;
+          else if ((r > 70 && r < 108) || (r > 167 && r < 220)) colors[i] = band;
         }
-      } else if (parts[id] && tuxedo) {
-        // 奶牛猫：前脚干练高筒雪白手套（左右分明不糊成一坨），后脚可爱短白袜
-        const leg = parts[id];
-        const foot = leg.foot || leg.paw;
-        const rf2 = (x - foot.x) ** 2 + (y - foot.y) ** 2 + (z - foot.z) ** 2;
-        if (id < 3) {
-          const kp = h.sub(leg.paw, leg.knee);
-          const kpLen2 = Math.max(1, kp.x * kp.x + kp.y * kp.y + kp.z * kp.z);
-          const t = ((x - leg.knee.x) * kp.x + (y - leg.knee.y) * kp.y + (z - leg.knee.z) * kp.z) / kpLen2;
-          if (rf2 < 10.0 * 10.0 || t > 0.56) colors[i] = pureWhite;
-        } else {
-          if (rf2 < 8.4 * 8.4) colors[i] = pureWhite;
-        }
-      } else if (parts[id] && maine) {
-        // 缅因猫：四只圆滚滚雪白小手套与后脚小白袜写入独立 pawColors，于 nV() 虎斑之后覆盖，纯白无橘纹！
-        const leg = parts[id];
-        const foot = leg.foot || leg.paw;
-        const rf2 = (x - foot.x) ** 2 + (y - foot.y) ** 2 + (z - foot.z) ** 2;
-        const rLim = id < 3 ? 8.2 : 7.8;
-        if (rf2 < rLim * rLim) pawColors[i] = pureWhite;
-      } else if (parts[id] && calico) {
-        const leg = parts[id];
-        const dist = Math.hypot(x - leg.hip.x, y - leg.hip.y, z - leg.hip.z);
-        if (id === 4 && dist < 12) colors[i] = amber;
-        if (id === 3 && dist < 10) colors[i] = charcoal;
-        if (id === 2 && dist < 9) colors[i] = amber;
-      } else if (parts[id] && !calico) {
-        const foot = parts[id].paw;
-        const r = (x - foot.x) ** 2 + (y - foot.y) ** 2 + (z - foot.z) ** 2;
-        if (r < 105 && id < 3) colors[i] = cream;
-        else if ((r > 70 && r < 108) || (r > 167 && r < 220)) colors[i] = band;
       }
     }
-    surface.putImageData(rgba, 0, 0);
-    g.drawImage(layer, ox, oy, width / scale, height / scale);
+    const rw = rMaxX - rMinX + 1,
+      rh = rMaxY - rMinY + 1;
+    surface.putImageData(rgba, 0, 0, rMinX, rMinY, rw, rh);
+    g.drawImage(layer, rMinX, rMinY, rw, rh, ox + rMinX / scale, oy + rMinY / scale, rw / scale, rh / scale);
     if (maine) {
-      pawSurface.putImageData(pawRgba, 0, 0);
+      pawSurface.putImageData(pawRgba, 0, 0, rMinX, rMinY, rw, rh);
+      maineX0 = rMinX;
+      maineY0 = rMinY;
+      maineW = rw;
+      maineH = rh;
+      pawPrevX0 = rMinX;
+      pawPrevY0 = rMinY;
+      pawPrevX1 = rMaxX;
+      pawPrevY1 = rMaxY;
       mainePawsReady = true;
     }
   };
@@ -450,7 +533,11 @@
     voice = 0,
     busyBefore = false,
     pending = 0;
-  window.paintCat = function (
+  let sharedU32 = null,
+    prevCanvasSize = 0,
+    prevCanvasY0 = 0,
+    prevCanvasY1 = -1;
+  function stepAndRender(
     px,
     py,
     w,
@@ -508,11 +595,20 @@
     if (demo) cat.trigger(demo);
     const frame = cat.update(Math.min(0.05, Math.max(0.001, (stamp - last) / 1000)), stamp);
     last = stamp;
-    if (image.width !== size) image.width = image.height = size;
+    if (image.width !== size) {
+      image.width = image.height = size;
+      prevCanvasSize = size;
+      prevCanvasY0 = 0;
+      prevCanvasY1 = -1;
+    }
     const ox = Math.round(frame.x * dpi - size * 0.5),
       oy = Math.round(frame.y * dpi - size * 0.7);
     ctx.resetTransform();
-    ctx.clearRect(0, 0, size, size);
+    if (prevCanvasSize === size && prevCanvasY1 >= prevCanvasY0) {
+      ctx.clearRect(0, prevCanvasY0, size, prevCanvasY1 - prevCanvasY0 + 1);
+    } else {
+      ctx.clearRect(0, 0, size, size);
+    }
     ctx.save();
     ctx.setTransform(dpi, 0, 0, dpi, -ox, -oy);
     CatRig.draw(ctx, frame.pose, {
@@ -524,15 +620,147 @@
     ctx.restore();
     const grip = frame.grip;
     const ballBehind = grip && grip.y <= frame.y + 6 ? 1 : 0;
+    return { frame, ox, oy, grip, ballBehind };
+  }
+  // 零拷贝共享内存通道：跳过全透明空行不写共享内存，仅对有效行位运算转 Premultiplied BGRA！
+  function writeSharedPremul(size) {
+    const img = ctx.getImageData(0, 0, size, size);
+    const src = new Uint32Array(img.data.buffer);
+    const dst = sharedU32;
+    let minY = size,
+      maxY = -1;
+    for (let y = 0; y < size; y++) {
+      const rowStart = y * size;
+      const rowEnd = rowStart + size;
+      let first = rowStart;
+      while (first < rowEnd && src[first] === 0) first++;
+      if (first === rowEnd) continue;
+      if (y < minY) minY = y;
+      maxY = y;
+      if (first > rowStart) dst.fill(0, rowStart, first);
+      for (let idx = first; idx < rowEnd; idx++) {
+        const p = src[idx];
+        if (p === 0) {
+          dst[idx] = 0;
+          continue;
+        }
+        const a = p >>> 24;
+        if (a === 255) {
+          dst[idx] = ((p & 0xff00ff00) | ((p & 0xff) << 16) | ((p >>> 16) & 0xff)) >>> 0;
+        } else {
+          const r = (((p & 255) * a + 127) / 255) | 0;
+          const g = ((((p >>> 8) & 255) * a + 127) / 255) | 0;
+          const b = ((((p >>> 16) & 255) * a + 127) / 255) | 0;
+          dst[idx] = ((a << 24) | (r << 16) | (g << 8) | b) >>> 0;
+        }
+      }
+    }
+    prevCanvasY0 = maxY >= minY ? minY : 0;
+    prevCanvasY1 = maxY;
+    return maxY >= minY ? [minY, maxY] : [-1, -1];
+  }
+  if (window.chrome && window.chrome.webview) {
+    window.chrome.webview.addEventListener("sharedbufferreceived", (e) => {
+      sharedU32 = new Uint32Array(e.getBuffer());
+    });
+    window.chrome.webview.addEventListener("message", (e) => {
+      const msg = e.data;
+      if (msg === "init") {
+        window.chrome.webview.postMessage(sharedU32 ? "ready" : "nobuf");
+        return;
+      }
+      const p = msg.split("|");
+      const dpi = +p[4],
+        size = +p[6];
+      const res = stepAndRender(
+        +p[0],
+        +p[1],
+        +p[2],
+        +p[3],
+        dpi,
+        +p[5],
+        size,
+        +p[7],
+        +p[8],
+        +p[9],
+        +p[10],
+        +p[11],
+        +p[12],
+        +p[13],
+        +p[14],
+        p[15] || "",
+      );
+      const [y0, y1] = writeSharedPremul(size);
+      window.chrome.webview.postMessage(
+        res.ox +
+          "|" +
+          res.oy +
+          "|" +
+          res.frame.state +
+          "|" +
+          hit +
+          "|" +
+          voice +
+          "|" +
+          (res.grip ? Math.round(res.grip.x * dpi - res.ox) : "") +
+          "|" +
+          (res.grip ? Math.round(res.grip.y * dpi - res.oy) : "") +
+          "|" +
+          res.ballBehind +
+          "|" +
+          y0 +
+          "|" +
+          y1,
+      );
+    });
+  }
+  window.paintCat = function (
+    px,
+    py,
+    w,
+    h,
+    dpi,
+    zoom,
+    size,
+    coat,
+    press,
+    wheel,
+    reset,
+    testTime,
+    grab,
+    busy,
+    volume,
+    demo,
+  ) {
+    const res = stepAndRender(
+      px,
+      py,
+      w,
+      h,
+      dpi,
+      zoom,
+      size,
+      coat,
+      press,
+      wheel,
+      reset,
+      testTime,
+      grab,
+      busy,
+      volume,
+      demo,
+    );
+    prevCanvasY0 = 0;
+    prevCanvasY1 = size - 1;
     return [
-      ox,
-      oy,
-      frame.state,
+      res.ox,
+      res.oy,
+      res.frame.state,
       hit,
       voice,
-      grip ? Math.round(grip.x * dpi - ox) : "",
-      grip ? Math.round(grip.y * dpi - oy) : "",
-      ballBehind,
+      res.grip ? Math.round(res.grip.x * dpi - res.ox) : "",
+      res.grip ? Math.round(res.grip.y * dpi - res.oy) : "",
+      res.ballBehind,
       image.toDataURL().split(",")[1],
     ].join("|");
   };

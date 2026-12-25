@@ -117,6 +117,8 @@ partial class DesktopCat : Form
     [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
     [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
     [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+    [DllImport("kernel32.dll", EntryPoint = "RtlMoveMemory")] static extern void CopyMemory(IntPtr dst, IntPtr src, UIntPtr count);
+    [DllImport("kernel32.dll", EntryPoint = "RtlZeroMemory")] static extern void ZeroMemory(IntPtr dst, UIntPtr count);
     [DllImport("user32.dll", SetLastError = true)] static extern bool UpdateLayeredWindow(IntPtr window, IntPtr target, ref Point topLeft, ref Size size, IntPtr dc, ref Point source, uint key, ref Blend blend, uint mode);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr z, int x, int y, int w, int h, uint flags);
     protected override CreateParams CreateParams
@@ -146,7 +148,7 @@ partial class DesktopCat : Form
         }
         base.WndProc(ref m);
     }
-    IntPtr dc, dib, previous, monitor;
+    IntPtr dc, dib, previous, monitor, dibPixels;
     Bitmap bitmap;
     int side, selected = 1;
     Rectangle area;
@@ -187,8 +189,8 @@ partial class DesktopCat : Form
     ToolStripMenuItem coatMenu, sizeMenu, soundMenu, pause, yarnMenu, showcase;
     bool paused, ready, drawing, started, yarn = true;
     int coat, wheel, count, priorButtons, priorVol;
-    double last, raise, lastVolume = -1;
-    Point anchor;
+    double last, raise, lastVolume = -1, lastActive;
+    Point anchor, lastPointer;
     bool dragging;
     string demo = "";
     int previewPaw;
@@ -380,6 +382,7 @@ partial class DesktopCat : Form
             DeleteObject(dib);
             DeleteDC(dc);
             dc = IntPtr.Zero;
+            dibPixels = IntPtr.Zero;
         }
     }
     protected override void Dispose(bool disposing)
@@ -410,6 +413,7 @@ partial class DesktopCat : Form
         dib = CreateDIBSection(dc, ref h, 0, out pixels, IntPtr.Zero, 0);
         if (dib == IntPtr.Zero)
             throw new Win32Exception();
+        dibPixels = pixels;
         previous = SelectObject(dc, dib);
         bitmap = new Bitmap(n, n, n * 4, PixelFormat.Format32bppPArgb, pixels);
     }
@@ -567,10 +571,15 @@ partial class DesktopCat : Form
                     Hide();
                 ready = false;
                 effects.Stop();
-                timer.Interval = 80;
+                timer.Interval = 120;
                 return;
             }
             var input = Sample(cursor);
+            if (!test && (input.pointer != lastPointer || input.press != 0 || input.scroll != 0 || input.grab || input.volume != 0 || input.demo != ""))
+            {
+                lastPointer = input.pointer;
+                lastActive = input.time;
+            }
             var mon = MonitorFromPoint(input.pointer, 2);
             input.reset |= !ready || mon != monitor;
             if (input.reset || count % 100 == 0)
@@ -588,7 +597,20 @@ partial class DesktopCat : Form
             if (pose.ball.HasValue && (test || yarn))
                 DrawYarn(pose.ball.Value, input.time, pose.ballBehind);
             effects.Step(pose.state, input.time, coat == 1 || coat == 7, pose.hit, pose.voice);
-            timer.Interval = test ? 1 : pose.state == "sleep" ? 36 : 15;
+            if (test)
+            {
+                timer.Interval = 1;
+            }
+            else
+            {
+                bool quiet = input.time - lastActive >= 0.35 && !input.grab && !input.busy;
+                if (quiet && pose.state == "sleep")
+                    timer.Interval = 55;
+                else if (quiet && (pose.state == "idle" || pose.state == "sit" || pose.state == "lieDown"))
+                    timer.Interval = 33;
+                else
+                    timer.Interval = 16;
+            }
             if (!test && input.time > raise && !menu.Visible)
             {
                 SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x13);
